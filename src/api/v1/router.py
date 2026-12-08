@@ -131,3 +131,19 @@ api_v1_router.include_router(
     tags=["数据库元数据查询1"]
 )
 
+# 爬蟲試抓預覽（Dry-Run）路由
+from src.api.v1.endpoints.controller.dry_run_routes import router as dry_run_router
+api_v1_router.include_router(
+    dry_run_router,
+    prefix="",
+    tags=["爬虫预览与测试"]
+)
+
+# ItemPulse 可视化选择器路由
+from src.api.v1.endpoints.picker_routes import router as picker_router
+api_v1_router.include_router(
+    picker_router,
+    prefix="",
+    tags=["ItemPulse 可视化选择器"]
+)
+

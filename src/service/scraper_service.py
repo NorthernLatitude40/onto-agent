@@ -27,7 +27,6 @@ from decimal import Decimal
 # Import parsing utilities
 from src.service.parsing_utils import (
     apply_parsing_rules,
-    parse_html_with_rules,
     has_jsonpath_rules,
     is_jsonpath_rule,
     expand_parsed_result,
