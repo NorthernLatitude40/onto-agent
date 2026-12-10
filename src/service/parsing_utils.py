@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 import logging
 import re
 from lxml import etree
+import lxml.html
 
 logger = logging.getLogger(__name__)
 
@@ -330,4 +331,191 @@ def expand_parsed_result(result: Dict[str, Any]) -> List[Dict[str, Any]]:
         
         items.append(item)
     
+    return items
+
+
+def parse_html_with_rules(html_content: str, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Parse HTML content using a list of parsing rules.
+    
+    This function applies CSS selectors, XPath expressions, and regex patterns
+    to extract data from HTML content based on the provided rules.
+    
+    Args:
+        html_content: The HTML content to parse
+        rules: A list of parsing rules. Each rule should have a 'type' field
+               indicating the type of rule (e.g., 'css_selector', 'xpath', 'regex')
+               and other fields specific to that rule type.
+    
+    Returns:
+        A dictionary containing the parsed results for each rule
+    """
+    result = {}
+    
+    if not rules:
+        return result
+    
+    try:
+        from lxml import etree, cssselect
+        
+        # Parse HTML content once
+        tree = etree.HTML(html_content)
+        
+        for rule in rules:
+            rule_type = rule.get('type')
+            field_name = rule.get('field', 'value')
+            
+            if rule_type == 'css_selector':
+                # Apply CSS selector rule
+                selector = rule.get('selector')
+                attr = rule.get('attr')
+                value = apply_css_selector_rule(html_content, selector, attr)
+                result[field_name] = value
+                
+            elif rule_type == 'xpath':
+                # Apply XPath rule
+                xpath_expr = rule.get('xpath')
+                value = apply_xpath_rule(html_content, xpath_expr)
+                result[field_name] = value
+                
+            elif rule_type == 'regex':
+                # Apply regex rule
+                pattern = rule.get('pattern')
+                value = apply_regex_rule(html_content, pattern)
+                result[field_name] = value
+                
+        return result
+        
+    except ImportError:
+        # Fallback if lxml is not available
+        for rule in rules:
+            rule_type = rule.get('type')
+            field_name = rule.get('field', 'value')
+            
+            if rule_type == 'regex':
+                pattern = rule.get('pattern')
+                value = apply_regex_rule(html_content, pattern)
+                result[field_name] = value
+        
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Container-based HTML parsing (css_selector = item container, mappings = fields)
+# ---------------------------------------------------------------------------
+
+def _html_to_tree(content: Any):
+    """Parse HTML (str or bytes) as UTF-8 into an lxml.html tree."""
+    data = content if isinstance(content, bytes) else str(content).encode("utf-8")
+    parser = lxml.html.HTMLParser(encoding="utf-8")
+    return lxml.html.document_fromstring(data, parser=parser)
+
+
+def _norm_text(el: Any) -> str:
+    return " ".join(el.text_content().split())
+
+
+def _extract_mapping(container: Any, mapping: Any) -> Any:
+    """Extract one field from inside a container element (relative selector)."""
+    mtype = safe_get_value(mapping, "type", "css") or "css"
+    key = safe_get_value(mapping, "source_key", "") or safe_get_value(mapping, "selector", "")
+    attr = safe_get_value(mapping, "attr")
+    if not key:
+        return None
+    try:
+        if mtype in ("css", "css_selector"):
+            els = container.cssselect(key)
+        elif mtype == "xpath":
+            els = container.xpath(key)
+        elif mtype == "regex":
+            m = re.search(key, container.text_content())
+            if not m:
+                return None
+            return (m.group(1) if m.groups() else m.group(0)).strip()
+        else:
+            logger.warning("Unsupported mapping type: %s", mtype)
+            return None
+    except Exception as e:
+        logger.warning("Mapping failed (type=%s, key=%s): %s", mtype, key, e)
+        return None
+
+    if not els:
+        return None
+    el = els[0]
+    if isinstance(el, str):  # xpath text() / @attr result
+        return " ".join(el.split()) or None
+    if attr in (None, "", "text"):
+        return _norm_text(el) or None
+    val = el.get(attr)
+    return val.strip() if isinstance(val, str) else val
+
+
+def parse_html_items(content: Any, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Parse HTML into a list of item dicts.
+
+    - rule has `mappings`: css_selector/xpath selects item CONTAINERS; each mapping is
+      evaluated inside each container -> one dict per container.
+    - rule has no `mappings`: legacy behaviour, one {output_field or 'item': value} per match.
+
+    dry-run and execute should both call this function so results stay identical.
+    Requires the `cssselect` package (pip install cssselect).
+    """
+    items: List[Dict[str, Any]] = []
+    if not rules:
+        return items
+    try:
+        tree = _html_to_tree(content)
+    except Exception as e:
+        logger.error("HTML parse failed: %s", e)
+        return items
+
+    for rule in rules:
+        mappings = safe_get_value(rule, "mappings") or []
+        css = safe_get_value(rule, "css_selector")
+        xp = safe_get_value(rule, "xpath")
+        rx = safe_get_value(rule, "regex")
+        out_field = safe_get_value(rule, "output_field") or "item"
+        rule_attr = safe_get_value(rule, "attribute")
+
+        try:
+            if css:
+                nodes = tree.cssselect(css)
+            elif xp:
+                nodes = tree.xpath(xp)
+            else:
+                nodes = [tree] if mappings else []
+        except Exception as e:
+            logger.error("Container selector failed (css=%s, xpath=%s): %s", css, xp, e)
+            continue
+
+        if mappings:
+            for node in nodes:
+                if isinstance(node, str):
+                    continue
+                item = {
+                    safe_get_value(m, "target_field"): _extract_mapping(node, m)
+                    for m in mappings
+                    if safe_get_value(m, "target_field")
+                }
+                if any(v is not None for v in item.values()):
+                    items.append(item)
+            continue
+
+        # ---- legacy: no mappings ----
+        if rx and not (css or xp):
+            for m in re.findall(rx, tree.text_content()):
+                if m:
+                    items.append({out_field: m.strip() if isinstance(m, str) else m})
+            continue
+        for node in nodes:
+            if isinstance(node, str):
+                val = " ".join(node.split())
+            elif rule_attr and rule_attr != "text":
+                val = node.get(rule_attr)
+            else:
+                val = _norm_text(node)
+            if val:
+                items.append({out_field: val})
+
     return items

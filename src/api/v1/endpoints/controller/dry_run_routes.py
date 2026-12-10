@@ -19,32 +19,34 @@ async def _dry_run_single_step(
 ) -> DryRunResponse:
     """
     Execute a dry-run for a single scraping step.
-    
+
+    Fetching uses Playwright (browser-rendered HTML). Parsing uses the SAME function
+    as the real execution path (parse_html_items), so preview and run stay consistent.
+
     Args:
         target_url: URL to scrape
-        container_selector: CSS selector or XPath to identify data containers
-        field_mappings: List of field mappings from source to target
+        container_selector: CSS selector identifying item containers
+        field_mappings: List of field mappings, evaluated inside each container
         timeout: Request timeout in seconds
-        
+        limit: Max number of items returned in the preview
+
     Returns:
         DryRunResponse with preview results
     """
+    from src.service.parsing_utils import parse_html_items
+
     try:
-        # Use Playwright scraper for dry-run
         async with PlaywrightScraper() as scraper:
-            # Launch browser context
             context = await scraper.browser.new_context(
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 ignore_https_errors=True,
             )
             page = await context.new_page()
-            
+
             try:
-                # Navigate to target URL with domcontentloaded wait and container selector check
                 try:
                     await page.goto(target_url, timeout=max(timeout * 1000, 30000), wait_until="domcontentloaded")
-                    
-                    # Wait for container selector if provided (with timeout)
+
                     if container_selector:
                         try:
                             await page.wait_for_selector(container_selector, timeout=timeout * 1000)
@@ -52,142 +54,58 @@ async def _dry_run_single_step(
                             logger.warning(f"Container selector not found immediately: {wait_error}")
                 except Exception as goto_error:
                     raise HTTPException(status_code=500, detail=f"Navigation failed: {str(goto_error)}")
-                
-                # Get HTML content
-                html_content = await page.content()
-                
-                # Find containers using selector
-                if container_selector:
-                    try:
-                        # Get HTML content and parse with lxml
-                        html_content = await page.content()
-                        from lxml import etree
-                        tree = etree.HTML(html_content)
-                        
-                        # Try CSS selector first
-                        containers = tree.cssselect(container_selector)
-                        total_matched = len(containers)
-                        
-                        # Extract HTML from each container for parsing
-                        preview_items = []
-                        
-                        for i, container in enumerate(containers[:limit]):
-                            try:
-                                # Get inner HTML of container (convert lxml element to string)
-                                from lxml import etree, html
-                                container_html = etree.tostring(container, encoding='unicode')
-                                
-                                # Apply field mappings to extract data
-                                parsed_item = {}
-                                for mapping in field_mappings:
-                                    # Support both 'selector' and 'source_key' for backward compatibility
-                                    from src.service.parsing_utils import safe_get_value
-                                    source_key = safe_get_value(mapping, "selector", "") or safe_get_value(mapping, "source_key", "")
-                                    target_field = safe_get_value(mapping, "target_field", "")
-                                    selector_type = safe_get_value(mapping, "type", "css_selector")
-                                    attr = safe_get_value(mapping, "attr")
 
-                                    if not source_key or not target_field:
-                                        logger.warning(
-                                            f"Skipping field mapping in container {i} "
-                                            f"- missing source_key or target_field "
-                                            f"(source_key='{source_key}', target_field='{target_field}', type={selector_type})"
-                                        )
-                                        continue
-                                    
-                                    # Apply parsing based on selector type
-                                    try:
-                                        if selector_type in ["css_selector", "css"]:
-                                            from src.service.parsing_utils import apply_css_selector_rule
-                                            value = apply_css_selector_rule(container_html, source_key, attr)
-                                            parsed_item[target_field] = value
-                                        elif selector_type == "xpath":
-                                            from src.service.parsing_utils import apply_xpath_rule
-                                            value = apply_xpath_rule(container_html, source_key)
-                                            parsed_item[target_field] = value
-                                        elif selector_type == "regex":
-                                            # For regex, we need text content first
-                                            text_content = etree.tostring(container, encoding='unicode')
-                                            from src.service.parsing_utils import apply_regex_rule
-                                            value = apply_regex_rule(text_content, source_key)
-                                            parsed_item[target_field] = value
-                                        else:
-                                            logger.warning(f"Unknown selector type: {selector_type}")
-                                    except Exception as parse_error:
-                                        logger.error(
-                                            f"Failed to parse field '{target_field}' in container {i}: "
-                                            f"source_key='{source_key}', selector_type='{selector_type}', attr={attr}, error={parse_error}"
-                                        )
-                                        continue
-                                
-                                # Enhanced observability: log when parsed_item is empty or contains only None values
-                                # Check if any field has valid data (not None, not empty list, and not empty string)
-                                has_valid_data = False
-                                for value in parsed_item.values():
-                                    if value is None:
-                                        continue
-                                    elif isinstance(value, list):
-                                        # For list results from selectors, check if any element is non-empty
-                                        if value and any(str(v).strip() != "" for v in value):
-                                            has_valid_data = True
-                                            break
-                                    elif str(value).strip() != "":
-                                        has_valid_data = True
-                                        break
-                                
-                                if not has_valid_data:
-                                    logger.info(
-                                        f"Container {i} produced no valid extracted fields. "
-                                        f"This may indicate that field selectors did not match within the container. "
-                                        f"Total containers matched: {total_matched}, limit: {limit}"
-                                    )
-                                
-                                if has_valid_data:
-                                    preview_items.append(parsed_item)
-                            except Exception as item_error:
-                                logger.error(
-                                    f"Failed to parse container {i} (total_matched={total_matched}): "
-                                    f"container_html_length={len(container_html) if container_html else 0}, error={item_error}"
-                                )
-                                continue
-                        
-                        return DryRunResponse(
-                            success=True,
-                            total_matched=total_matched,
-                            preview_items=preview_items,
-                            error=None
-                        )
-                    except Exception as selector_error:
-                        logger.error(
-                            f"Container selector failed (container_selector='{container_selector}'): "
-                            f"error={selector_error}, total_matched_before_error={total_matched if 'total_matched' in locals() else 0}"
-                        )
-                        return DryRunResponse(
-                            success=False,
-                            total_matched=0,
-                            preview_items=[],
-                            error=f"Selector error: {str(selector_error)}"
-                        )
-                else:
+                html_content = await page.content()
+
+                if not container_selector:
                     # No container selector - just return the HTML
                     return DryRunResponse(
                         success=True,
                         total_matched=1,
                         preview_items=[{"html": html_content}],
-                        error=None
+                        error=None,
                     )
-                    
+
+                try:
+                    rule = {"css_selector": container_selector, "mappings": field_mappings}
+                    items = parse_html_items(html_content, [rule])
+                    total_matched = len(items)
+
+                    if total_matched == 0:
+                        logger.info(
+                            f"Dry-run produced no items (container_selector='{container_selector}'). "
+                            f"Container may not match, or no field selector matched inside it."
+                        )
+
+                    return DryRunResponse(
+                        success=True,
+                        total_matched=total_matched,
+                        preview_items=items[:limit],
+                        error=None,
+                    )
+                except Exception as selector_error:
+                    logger.error(
+                        f"Dry-run parse failed (container_selector='{container_selector}'): {selector_error}",
+                        exc_info=True,
+                    )
+                    return DryRunResponse(
+                        success=False,
+                        total_matched=0,
+                        preview_items=[],
+                        error=f"Selector error: {str(selector_error)}",
+                    )
+
             finally:
                 await page.close()
                 await context.close()
-    
+
     except Exception as e:
         logger.error(f"Dry-run failed: {e}", exc_info=True)
         return DryRunResponse(
             success=False,
             total_matched=0,
             preview_items=[],
-            error=str(e)
+            error=str(e),
         )
 
 
