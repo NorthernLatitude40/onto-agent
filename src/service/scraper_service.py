@@ -32,6 +32,7 @@ from src.service.parsing_utils import (
     expand_parsed_result,
     parse_html_with_rules,
     parse_html_items,
+    parse_json_items,
 )
 
 # Import Scrapling framework
@@ -424,7 +425,7 @@ class ScraperService:
         # 首页解析：仅当首页本身就是目标数据（例如直接返回 JSON API 数据）时才产出结果。
         # 带 steps 的配置，解析规则通常是针对步骤 API 的 JSONPath，首页(HTML)无法也不应套用，
         # 此时必须继续往下执行 _execute_sequential_steps，而不是 return [] 截断。
-        if home_ok and effective_parsing_rules:
+        if home_ok and effective_parsing_rules and not has_steps:
             home_items = self._parse_content_with_rules(
                 self._decode_response(response), effective_parsing_rules, "首页"
             )
@@ -973,6 +974,11 @@ class ScraperService:
         Returns:
             List of record dicts (possibly empty). Never raises for "no data"; real errors propagate.
         """
+        # A single rule object (instead of a list) is accepted too
+        if isinstance(rules, dict):
+            rules = [rules]
+        rules = rules or []
+
         json_data = None
         is_json = False
         if isinstance(content, (dict, list)):
@@ -991,8 +997,15 @@ class ScraperService:
 
         if is_json:
             kind = "JSONPath" if jsonpath_present else "JSON"
-            result = apply_parsing_rules(json_data, rules)
-            items = expand_parsed_result(result)
+            # Rules with `mappings` use container + relative JSONPath (merged per item);
+            # legacy rules (target_field/selector on the rule itself) keep the old behaviour.
+            mapping_rules = [r for r in rules if isinstance(r, dict) and r.get("mappings")]
+            legacy_rules = [r for r in rules if not (isinstance(r, dict) and r.get("mappings"))]
+            items = []
+            if mapping_rules:
+                items.extend(parse_json_items(json_data, mapping_rules))
+            if legacy_rules:
+                items.extend(expand_parsed_result(apply_parsing_rules(json_data, legacy_rules)))
             print(f"[+] {label} {kind} 解析完成，提取到 {len(items)} 条结构化数据")
             return items
 

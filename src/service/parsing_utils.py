@@ -6,6 +6,7 @@ import logging
 import re
 from lxml import etree
 import lxml.html
+from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
@@ -422,6 +423,9 @@ def _extract_mapping(container: Any, mapping: Any) -> Any:
     attr = safe_get_value(mapping, "attr")
     if not key:
         return None
+    if key.lstrip().startswith("$"):
+        # JSONPath expression: not applicable to HTML, skip silently
+        return None
     try:
         if mtype in ("css", "css_selector"):
             els = container.cssselect(key)
@@ -518,4 +522,103 @@ def parse_html_items(content: Any, rules: List[Dict[str, Any]]) -> List[Dict[str
             if val:
                 items.append({out_field: val})
 
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Container-based JSON parsing (rule.jsonpath = item container, mappings = relative paths)
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=512)
+def _compile_jsonpath(path: str):
+    from jsonpath_ng.ext import parse as jsonpath_parse
+    return jsonpath_parse(path)
+
+
+def _json_find(node: Any, path: str) -> List[Any]:
+    path = (path or "").strip()
+    if not path:
+        return []
+    if not path.startswith("$"):
+        path = "$." + path
+    try:
+        return [m.value for m in _compile_jsonpath(path).find(node)]
+    except Exception as e:
+        logger.warning("JSONPath failed (path=%s): %s", path, e)
+        return []
+
+
+def _json_containers(data: Any, container_path: Optional[str]):
+    """
+    Return (item_nodes, group_key).
+
+    If container_path resolves to dicts (or lists of dicts) it is used as the item container.
+    Otherwise (empty, or it points at a scalar like "$.product.name") fall back to the
+    root: every dict in a top-level list, or the root dict itself.
+    """
+    if container_path:
+        nodes: List[Dict[str, Any]] = []
+        for v in _json_find(data, container_path):
+            if isinstance(v, dict):
+                nodes.append(v)
+            elif isinstance(v, list):
+                nodes.extend(x for x in v if isinstance(x, dict))
+        if nodes:
+            return nodes, container_path
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)], "$"
+    if isinstance(data, dict):
+        return [data], "$"
+    return [], "$"
+
+
+def _json_value(node: Any, path: str) -> Any:
+    vals = _json_find(node, path)
+    if not vals:
+        return None
+    return vals[0] if len(vals) == 1 else vals
+
+
+def parse_json_items(data: Any, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Parse JSON into a list of item dicts, one per container node.
+
+    - Container: rule["jsonpath"] if it resolves to objects, else every object in the
+      top-level array (or the root object).
+    - Each mapping's source_key is a JSONPath evaluated relative to that container.
+    - Rules that share the same container are MERGED by position into one record, so
+      several rules (e.g. one per target table) produce one dict per item.
+
+    Requires `pip install jsonpath-ng`.
+    """
+    try:
+        import jsonpath_ng.ext  # noqa: F401
+    except ImportError:
+        logger.error("jsonpath-ng is not installed (pip install jsonpath-ng); cannot parse JSON rules")
+        return []
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for rule in rules or []:
+        mappings = safe_get_value(rule, "mappings") or []
+        if not mappings:
+            continue
+        nodes, key = _json_containers(data, safe_get_value(rule, "jsonpath"))
+        rows = groups.setdefault(key, [])
+        for i, node in enumerate(nodes):
+            fields: Dict[str, Any] = {}
+            for m in mappings:
+                target = safe_get_value(m, "target_field")
+                source = safe_get_value(m, "source_key", "") or safe_get_value(m, "selector", "")
+                if target and source:
+                    fields[target] = _json_value(node, source)
+            if i < len(rows):
+                for k, v in fields.items():
+                    if k not in rows[i] or v is not None:
+                        rows[i][k] = v
+            else:
+                rows.append(fields)
+
+    items: List[Dict[str, Any]] = []
+    for rows in groups.values():
+        items.extend(r for r in rows if any(v is not None for v in r.values()))
     return items
