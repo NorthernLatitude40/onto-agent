@@ -5,7 +5,7 @@ Provides business logic for vehicle data scraping operations
 import hashlib
 import logging
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 import psycopg2
@@ -1049,21 +1049,32 @@ class ScraperService:
         
         return result
     
+    # {{today}}, {{today+14}}, {{today-1}}, optionally with a strftime format after "|"
+    _DATE_TEMPLATE = re.compile(r"\{\{\s*today\s*([+-]\s*\d+)?\s*(?:\|\s*([^}]*?))?\s*\}\}")
+
     def _simple_interpolate(self, text: str, context: Dict[str, Any]) -> str:
         """
-        Simple template interpolation for strings.
-        
-        Args:
-            text: String potentially containing templates like {{result_0.cars[0].id}}
-            context: Context dictionary with previous results
-            
-        Returns:
-            String with templates replaced by actual values
+        Replace date templates in a string (evaluated at execution time, UTC date):
+
+          {{today}}                       -> 2026-12-11
+          {{today+14}}                    -> date 14 days from today (YYYY-MM-DD)
+          {{today+14|%Y-%m-%dT11:00:00}}  -> custom strftime format
+
+        Any other {{...}} template is left unchanged.
         """
-        # This is a simplified version - for now just return the original text
-        # Full implementation would parse and evaluate the template expressions
-        return text
-    
+        if not isinstance(text, str) or "{{" not in text:
+            return text
+
+        today = datetime.now(timezone.utc).date()
+
+        def _replace(m):
+            offset = int(m.group(1).replace(" ", "")) if m.group(1) else 0
+            fmt = m.group(2) or "%Y-%m-%d"
+            d = today + timedelta(days=offset)
+            return datetime(d.year, d.month, d.day).strftime(fmt)
+
+        return self._DATE_TEMPLATE.sub(_replace, text)
+
     def _process_api_response(self, response_data: Dict[str, Any], step: Dict[str, Any], context: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
         Process API response data to extract vehicle information.
