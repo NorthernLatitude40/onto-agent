@@ -33,7 +33,7 @@ class ParsingRule(BaseModel):
     model_config = ConfigDict()
 
 class PlaywrightActionConfig(BaseModel):
-    type: Literal["playwright"] = "playwright"
+    type: Literal["api", "playwright"]
     url: Optional[str] = None
     wait_selector: Optional[str] = None
     script: Optional[str] = ""
