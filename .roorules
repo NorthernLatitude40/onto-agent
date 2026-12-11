@@ -1,0 +1,17 @@
+# Workspace Rules (Multi-Project)
+
+## Project Structure
+- `/workspaces/langgraph_workspace` - Backend API and services
+- `/workspaces/miniprogram-1` - Frontend web application
+
+## Contract & Data Pipeline
+- Use `ScrapeTaskSpec`, `RawExtractionPayload`, `DomainMappingConfig`, and `DualWriteSummary` from `src/schemas/scrape_contract.py` across `/api/v1/scrape/dry-run`, job queue/worker endpoints (`claim` / `complete`), and ingestion services.
+- Keep `/api/v1/scrape/dry-run` side-effect free (do not write to `scraped_items`, `van_models`, or `pricing_inventory`).
+- Ensure ingestion into `scraped_items` and domain tables (`van_models`, `pricing_inventory`) is idempotent and handles missing/optional fields gracefully.
+
+## Error Format (RFC 7807)
+- Return RFC 7807 problem details (`Content-Type: application/problem+json`) with `type`, `title`, `status`, `detail`, and `instance` for HTTP errors and validation/domain failures.
+
+## Safety & Verification
+- Never read, print, or modify `.env` files or secrets.
+- Run relevant `pytest` tests after code changes and confirm they pass.

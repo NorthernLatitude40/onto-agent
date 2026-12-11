@@ -27,10 +27,12 @@ from decimal import Decimal
 # Import parsing utilities
 from src.service.parsing_utils import (
     apply_parsing_rules,
-    parse_html_with_rules,
     has_jsonpath_rules,
     is_jsonpath_rule,
     expand_parsed_result,
+    parse_html_with_rules,
+    parse_html_items,
+    parse_json_items,
 )
 
 # Import Scrapling framework
@@ -139,8 +141,13 @@ class ScraperService:
                     else:
                         scraped_vehicles = []
             else:
-                # Use requests (default)
-                scraped_vehicles = self._scrape_with_requests(config_data)
+                # Steps containing a browser-mode (Playwright) step go through the async dispatcher;
+                # everything else keeps the original requests flow.
+                if self._has_playwright_step(config_data):
+                    scraped_vehicles = await self._scrape_steps_async(config_data)
+                else:
+                    # Use requests (default)
+                    scraped_vehicles = self._scrape_with_requests(config_data)
         
         except Exception as api_error:
             print(f"API 调用错误: {api_error}")
@@ -418,8 +425,10 @@ class ScraperService:
         # 首页解析：仅当首页本身就是目标数据（例如直接返回 JSON API 数据）时才产出结果。
         # 带 steps 的配置，解析规则通常是针对步骤 API 的 JSONPath，首页(HTML)无法也不应套用，
         # 此时必须继续往下执行 _execute_sequential_steps，而不是 return [] 截断。
-        if home_ok and effective_parsing_rules:
-            home_items = self._parse_content_with_rules(response.text, effective_parsing_rules, "首页")
+        if home_ok and effective_parsing_rules and not has_steps:
+            home_items = self._parse_content_with_rules(
+                self._decode_response(response), effective_parsing_rules, "首页"
+            )
             if home_items:
                 print(f"[+] 首页解析得到 {len(home_items)} 条数据，run_id={self._current_run_id}，将由 execute_scrape 统一写入")
                 return home_items
@@ -619,44 +628,22 @@ class ScraperService:
         scraped_vehicles = []
         
         for step_idx, step in enumerate(steps):
-            # Convert CrawlerStepsModel instance to dict if needed
-            if hasattr(step, "config"):
-                step_cfg = step.config if isinstance(step.config, dict) else {}
-                step_dict = {
-                    "name": getattr(step, "name", ""),
-                    "scrape_mode": step_cfg.get("scrape_mode", "api"),
-                    "url": getattr(step, "target_url", ""),
-                    "method": step_cfg.get("method", "GET"),
-                    "params": step_cfg.get("params") or {},
-                    "headers": step_cfg.get("headers") or {},
-                    "parsing_rules": step_cfg.get("parsing_rules"),
-                    "timeout": timeout,
-                    "is_active": getattr(step, "enabled", True),
-                    "is_final_step": step_cfg.get("is_final_step", False),
-                }
-                # Check if is_final_step is in the step's config JSON
-                if step.config and isinstance(step.config, dict):
-                    step_dict["is_final_step"] = step.config.get("is_final_step", False)
-                    # Preserve parsing_rules from step config
-                    if "parsing_rules" in step.config:
-                        step_dict["parsing_rules"] = step.config["parsing_rules"]
-                else:
-                    step_dict["is_final_step"] = False
-            else:
-                # This is already a dict
-                step_dict = step
+            step_dict = self._step_to_dict(step, timeout)
             
             if not step_dict.get("is_active", True):
                 print(f"[-] 跳过未激活的步骤 {step_idx + 1}: {step_dict.get('name', '未命名步骤')}")
                 continue
                 
-            print(f"[+] 执行步骤 {step_idx + 1}/{len(steps)}: {step_dict.get('name', '未命名步骤')}")
+            logger.info(f"[+] 执行步骤 {step_idx + 1}/{len(steps)}: {step_dict.get('name', '未命名步骤')}")
             
             # Determine which method to call based on scrape_mode
             scrape_mode = step_dict.get("scrape_mode", "api")
-            
+
             if scrape_mode == "playwright":
-                print(f"[!] 步骤 {step_idx + 1} 使用 Playwright 模式，暂不支持在 requests 中执行")
+                # TODO: step-level Playwright fetching is not implemented yet
+                logger.warning(
+                    f"[!] 步骤 {step_idx + 1} 使用 Playwright 模式，暂不支持在 requests 中执行"
+                )
                 continue
             elif scrape_mode == "html":
                 # HTML scraping mode - would use Scrapling or BeautifulSoup
@@ -691,6 +678,179 @@ class ScraperService:
         print(f"[+] 步骤式抓取完成，共收集 {len(scraped_vehicles)} 条数据")
         return scraped_vehicles
     
+    @staticmethod
+    def _step_to_dict(step: Any, timeout: int) -> Dict[str, Any]:
+        """
+        Normalize a step (CrawlerStepsModel instance or dict) into a plain dict.
+
+        The scrape mode is read from config.action_config.type (what the UI saves for
+        "浏览器模式"), falling back to config.scrape_mode. Anything that is not
+        playwright/browser is treated as "api" (requests, JSON or HTML).
+        """
+        if not hasattr(step, "config"):
+            return step
+
+        cfg = step.config if isinstance(step.config, dict) else {}
+        action = cfg.get("action_config") if isinstance(cfg.get("action_config"), dict) else {}
+        raw_mode = str(action.get("type") or cfg.get("scrape_mode") or "api").lower()
+        scrape_mode = "playwright" if raw_mode in ("playwright", "browser") else "api"
+
+        return {
+            "name": getattr(step, "name", ""),
+            "scrape_mode": scrape_mode,
+            "url": getattr(step, "target_url", "") or action.get("url", ""),
+            "method": cfg.get("method", "GET"),
+            "params": cfg.get("params") or {},
+            "headers": cfg.get("headers") or {},
+            "parsing_rules": cfg.get("parsing_rules"),
+            "wait_selector": action.get("wait_selector") or "",
+            "playwright_headers": action.get("playwright_headers") or "",
+            "script": action.get("script") or "",
+            "timeout": timeout,
+            "is_active": getattr(step, "enabled", True),
+            "is_final_step": cfg.get("is_final_step", False),
+        }
+
+    def _has_playwright_step(self, config_data: Dict[str, Any]) -> bool:
+        steps = config_data.get("steps")
+        if not steps or not isinstance(steps, list):
+            return False
+        timeout = config_data.get("timeout", 10)
+        for step in steps:
+            d = self._step_to_dict(step, timeout)
+            if d.get("is_active", True) and d.get("scrape_mode") == "playwright":
+                return True
+        return False
+
+    async def _scrape_steps_async(self, config_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Run steps one by one, dispatching on each step's mode:
+        playwright -> browser fetch, api -> requests (JSON or HTML).
+        No homepage request is made here: each step fetches its own URL.
+        """
+        timeout = config_data["timeout"]
+        steps = config_data["steps"]
+        print(f"[+] 执行步骤式抓取（含浏览器模式），共 {len(steps)} 个步骤...")
+
+        session = requests.Session()
+        session.headers.update({
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,"
+                " like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+        })
+        context = {"session": session, "timeout": timeout}
+        scraped: List[Dict[str, Any]] = []
+
+        for idx, step in enumerate(steps):
+            step_dict = self._step_to_dict(step, timeout)
+            name = step_dict.get("name") or f"step_{idx}"
+            if not step_dict.get("is_active", True):
+                print(f"[-] 跳过未激活的步骤 {idx + 1}: {name}")
+                continue
+
+            mode = step_dict.get("scrape_mode", "api")
+            print(f"[+] 执行步骤 {idx + 1}/{len(steps)}: {name} (模式: {mode})")
+
+            if mode == "playwright":
+                result = await self._execute_playwright_step(step_dict, context)
+            else:
+                result = self._execute_api_step(step_dict, context)
+
+            if result is None:
+                print(f"[!] 步骤 {idx + 1}/{len(steps)} ({name}) 未返回数据")
+                continue
+
+            context[name] = result
+            context[f"result_{idx}"] = result
+
+            if step_dict.get("is_final_step") or idx == len(steps) - 1:
+                if isinstance(result, list):
+                    scraped.extend(result)
+                elif isinstance(result, dict):
+                    scraped.append(result)
+
+        print(f"[+] 步骤式抓取完成，共收集 {len(scraped)} 条数据")
+        return scraped
+
+    async def _execute_playwright_step(self, step: Dict[str, Any], context: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+        """Fetch a page with Playwright, then parse it with the shared HTML parser."""
+        url = step.get("url", "")
+        name = step.get("name", "unknown_step")
+        timeout = context["timeout"]
+        if not url:
+            print(f"[!] 步骤[{name}] 未配置页面 URL")
+            return None
+
+        print(f"[-] 浏览器抓取: {url}")
+        try:
+            html_content = await self._fetch_html_with_playwright(
+                url=url,
+                wait_selector=step.get("wait_selector") or "",
+                headers=step.get("playwright_headers"),
+                script=step.get("script") or "",
+                timeout=timeout,
+            )
+        except Exception as e:
+            print(f"[!] 浏览器抓取失败: {e}")
+            traceback.print_exc()
+            return None
+
+        print(f"[+] 步骤完成，浏览器获取到 HTML ({len(html_content)} 字符)")
+        parsing_rules = step.get("parsing_rules")
+        if parsing_rules:
+            print(f"[+] 使用步骤级解析规则: {len(parsing_rules)} 条规则")
+            return self._parse_content_with_rules(html_content, parsing_rules, f"步骤[{name}]")
+        return [{"response_text": html_content}]
+
+    async def _fetch_html_with_playwright(
+        self,
+        url: str,
+        wait_selector: str = "",
+        headers: Any = None,
+        script: str = "",
+        timeout: int = 10,
+    ) -> str:
+        """Open url in a headless browser and return the rendered HTML (same flow as dry-run)."""
+        extra_headers = None
+        if isinstance(headers, dict):
+            extra_headers = headers or None
+        elif isinstance(headers, str) and headers.strip():
+            try:
+                parsed = json.loads(headers)
+                extra_headers = parsed if isinstance(parsed, dict) and parsed else None
+            except ValueError:
+                logger.warning("playwright_headers 不是合法 JSON，已忽略: %s", headers[:100])
+
+        async with PlaywrightScraper() as scraper:
+            context_kwargs = {
+                "user_agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,"
+                    " like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ),
+                "ignore_https_errors": True,
+            }
+            if extra_headers:
+                context_kwargs["extra_http_headers"] = extra_headers
+            browser_context = await scraper.browser.new_context(**context_kwargs)
+            page = await browser_context.new_page()
+            try:
+                await page.goto(url, timeout=max(timeout * 1000, 30000), wait_until="domcontentloaded")
+                if wait_selector:
+                    try:
+                        await page.wait_for_selector(wait_selector, timeout=timeout * 1000)
+                    except Exception as wait_error:
+                        logger.warning("等待选择器未出现 (%s): %s", wait_selector, wait_error)
+                if script and script.strip():
+                    try:
+                        await page.evaluate(script)
+                    except Exception as script_error:
+                        logger.warning("自定义脚本执行失败: %s", script_error)
+                return await page.content()
+            finally:
+                await page.close()
+                await browser_context.close()
+
     def _execute_api_step(self, step: Dict[str, Any], context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
         Execute a single API step.
@@ -736,7 +896,7 @@ class ScraperService:
                 self._log_api_response(step_name, interpolated_params, json_data, response.status_code)
             else:
                 # For non-JSON responses, log the text content
-                self._log_api_response(step_name, interpolated_params, {"response_text": response.text[:500]}, response.status_code)
+                self._log_api_response(step_name, interpolated_params, {"response_text": self._decode_response(response)[:500]}, response.status_code)
 
             if response.status_code != 200:
                 print(f"[!] API 调用失败，状态码: {response.status_code}")
@@ -769,7 +929,7 @@ class ScraperService:
                 return [json_data]
 
             # Non-JSON content-type (e.g. HTML, or JSON served as text/html)
-            html_content = response.text
+            html_content = self._decode_response(response)
             print(f"[+] 步骤完成，获取到文本响应 ({len(html_content)} 字符)")
             if parsing_rules:
                 return self._parse_content_with_rules(html_content, parsing_rules, f"步骤[{step_name}]")
@@ -782,6 +942,22 @@ class ScraperService:
             import traceback
             traceback.print_exc()
             return None
+
+    @staticmethod
+    def _decode_response(response) -> str:
+        """
+        Decode a response body as UTF-8 unless the server explicitly declares a charset.
+
+        requests falls back to ISO-8859-1 for text/* responses without a charset,
+        which turns "£" into "Â£". Decoding the raw bytes ourselves avoids that.
+        """
+        ctype = response.headers.get("Content-Type", "").lower()
+        if "charset=" in ctype:
+            return response.text
+        try:
+            return response.content.decode("utf-8")
+        except UnicodeDecodeError:
+            return response.content.decode(response.apparent_encoding or "latin-1", errors="replace")
     
     def _parse_content_with_rules(self, content: Any, rules: List[Dict[str, Any]], label: str = "") -> List[Dict[str, Any]]:
         """
@@ -790,12 +966,19 @@ class ScraperService:
         - JSON + JSONPath rules  -> apply_parsing_rules(json_data, rules) (2 args), then expand
           per-field arrays into independent records
         - JSON + other rules     -> apply_parsing_rules(json_data, rules)
-        - non-JSON (HTML) text   -> parse_html_with_rules, but ONLY with the non-JSONPath rules:
-                                    JSONPath expressions must never be treated as CSS selectors
+        - non-JSON (HTML) text   -> parse_html_items, but ONLY with the non-JSONPath rules:
+                                    JSONPath expressions must never be treated as CSS selectors.
+                                    A rule with `mappings` uses css_selector/xpath as the item
+                                    container and evaluates each mapping inside every container.
 
         Returns:
             List of record dicts (possibly empty). Never raises for "no data"; real errors propagate.
         """
+        # A single rule object (instead of a list) is accepted too
+        if isinstance(rules, dict):
+            rules = [rules]
+        rules = rules or []
+
         json_data = None
         is_json = False
         if isinstance(content, (dict, list)):
@@ -814,8 +997,15 @@ class ScraperService:
 
         if is_json:
             kind = "JSONPath" if jsonpath_present else "JSON"
-            result = apply_parsing_rules(json_data, rules)
-            items = expand_parsed_result(result)
+            # Rules with `mappings` use container + relative JSONPath (merged per item);
+            # legacy rules (target_field/selector on the rule itself) keep the old behaviour.
+            mapping_rules = [r for r in rules if isinstance(r, dict) and r.get("mappings")]
+            legacy_rules = [r for r in rules if not (isinstance(r, dict) and r.get("mappings"))]
+            items = []
+            if mapping_rules:
+                items.extend(parse_json_items(json_data, mapping_rules))
+            if legacy_rules:
+                items.extend(expand_parsed_result(apply_parsing_rules(json_data, legacy_rules)))
             print(f"[+] {label} {kind} 解析完成，提取到 {len(items)} 条结构化数据")
             return items
 
@@ -828,9 +1018,7 @@ class ScraperService:
         else:
             html_rules = rules
 
-        text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else content
-        result = parse_html_with_rules(text, html_rules)
-        items = result if isinstance(result, list) else ([result] if result else [])
+        items = parse_html_items(content, html_rules)
         print(f"[+] {label} HTML 解析完成，提取到 {len(items)} 条结构化数据")
         return items
 

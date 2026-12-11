@@ -185,6 +185,22 @@ class ExecuteScrapeRequest(BaseModel):
     config_id: int = Field(..., description="ID of the scraper configuration to execute")
     mode: Optional[str] = Field(None, description="Override scraping mode (html/api/playwright) - legacy global override")
     parsing_rules: Optional[List[ParsingRule]] = Field(None, description="Custom parsing rules to override step-level rules")
+
+class DryRunRequest(BaseModel):
+    """Request model for dry-run preview of a single scraping step"""
+    target_url: str = Field(..., max_length=500, description="Target URL to scrape")
+    container_selector: Optional[str] = Field(None, description="CSS selector or XPath to identify data containers")
+    field_mappings: List[Mapping] = Field(default_factory=list, description="List of field mappings from source to target")
+    proxy: Optional[str] = Field(None, max_length=200, description="Proxy URL for the request")
+    timeout: Optional[int] = Field(default=10, ge=5, le=60, description="Request timeout in seconds (5-60)")
+    limit: Optional[int] = Field(default=5, ge=1, le=20, description="Maximum number of items to preview (1-20)")
+
+class DryRunResponse(BaseModel):
+    """Response model for dry-run preview results"""
+    success: bool = Field(..., description="Whether the dry-run was successful")
+    total_matched: int = Field(default=0, description="Total number of containers matched by selector")
+    preview_items: List[Dict[str, Any]] = Field(default_factory=list, description="Preview of parsed items (up to limit)")
+    error: Optional[str] = Field(None, description="Error message if dry-run failed")
     
     @model_validator(mode='before')
     @classmethod
