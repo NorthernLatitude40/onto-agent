@@ -44,7 +44,7 @@ from src.common.redis_client import redis_client
 from src.model.inventory_schema import StockListResponse, SellDeviceResponse
 from src.common.dict import StockStatusEnum, PaymentStatusEnum
 # 导入共享的 Harness 实例
-from src.core.harness import harness
+# from src.core.harness import harness
 from src.api.auth_api import get_current_staff
 
 logger = logging.getLogger(__name__)
@@ -434,6 +434,7 @@ def process_shop_agent_response(messages: list[Any]) -> dict[str, Any]:
 @shop_router.post("/chat")
 async def shop_chat(
     req: ChatPayload,
+    request: Request,
     x_shop_id: Optional[int] = Header(None, alias="X-Shop-Id"),
     x_user_role: Optional[str] = Header("staff", alias="X-User-Role"),
     current_staff: StaffModel = Depends(get_current_staff)
@@ -450,13 +451,18 @@ async def shop_chat(
     }
 
     try:
-        # 🌟 统一走 Harness 调用当前 Agent 策略
-        state_result = harness.interact(
+        # 从 app.state 读取 create_app 创建的唯一 Harness 实例
+        harness = request.app.state.worker
+
+        # interact() 是同步阻塞的，放到线程里执行，避免卡住事件循环
+        state_result = await asyncio.to_thread(
+            harness.interact,
             user_message=req.message,
             thread_id=session_id,
             extra_config=extra_config,
         )
         print("Harness 原始返回:", state_result)
+
         # 1. 统一提取 messages 数据格式
         if isinstance(state_result, dict):
             messages = state_result.get("messages", [])
@@ -482,9 +488,7 @@ async def shop_chat(
                 formatted_messages.append(msg)
 
         # 3. 使用抽取出来的解析逻辑处理返回
-        response_payload = process_shop_agent_response(formatted_messages)
-
-        return response_payload
+        return process_shop_agent_response(formatted_messages)
 
     except TimeoutError as te:
         raise HTTPException(status_code=504, detail=str(te))

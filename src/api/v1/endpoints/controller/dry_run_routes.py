@@ -116,7 +116,7 @@ async def _dry_run_single_step(
     description="測試單一步驟的解析規則，即時預覽抓取效果（不寫入資料庫）",
 )
 async def dry_run_scrape(
-    request: DryRunRequest = Body(..., examples={
+    request: DryRunRequest = Body(..., examples=list({
         "normal": {
             "target_url": "https://example.com/products",
             "container_selector": ".product-item",
@@ -127,7 +127,7 @@ async def dry_run_scrape(
             "timeout": 10,
             "limit": 5
         }
-    })
+    }.values()))
 ) -> DryRunResponse:
     """
     Execute a dry-run preview for a single scraping step.

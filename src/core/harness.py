@@ -114,6 +114,9 @@ class AgentHarness:
 
     async def _async_init(self) -> None:
         """在背景 Loop 中打通网络管道，加载基础 MCP 工具"""
+        if os.getenv("MCP_ENABLED", "false").lower() != "true":
+            logger.info("⏭️ [Harness] MCP 未啟用，跳過連接")
+            return
         try:
             logger.info(f"🔄 [Harness] 正在建立 FastMCP 连接: {self.mcp_server_url}")
 
@@ -332,4 +335,4 @@ def get_harness() -> AgentHarness:
 # =====================================================================
 # 全局唯一 Harness 单例导出与自动启动
 # =====================================================================
-harness = get_harness()
+# harness = get_harness()

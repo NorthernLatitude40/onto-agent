@@ -12,13 +12,14 @@ from typing import Any, Dict, Optional
 from bs4 import BeautifulSoup
 from playwright.async_api import Page, async_playwright
 
+import logging
 # Import Scrapling framework (optional)
 try:
     from scrapling import Selector  # type: ignore  # noqa: F401
     SCRAPLING_AVAILABLE = True
 except ImportError:
     SCRAPLING_AVAILABLE = False
-    print("Scrapling framework not available")
+    logging.getLogger(__name__).debug("Scrapling framework not available")
 
 DEFAULT_BROWSER_ARGS = [
     "--no-sandbox",

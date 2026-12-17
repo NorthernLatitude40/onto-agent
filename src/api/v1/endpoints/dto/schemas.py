@@ -12,10 +12,10 @@ class ScrapeConfig(BaseModel):
 
 
 class VehicleSpecs(BaseModel):
-    solar: bool = Field(..., example=True)
-    battery: str = Field(..., example="Lithium 200Ah")
-    heater: str = Field(..., example="Diesel")
-    bed: str = Field(..., example="Double")
+    solar: bool = Field(..., examples=[True])
+    battery: str = Field(..., examples=["Lithium 200Ah"])
+    heater: str = Field(..., examples=["Diesel"])
+    bed: str = Field(..., examples=["Double"])
 
 
 class ScrapedVehicle(BaseModel):

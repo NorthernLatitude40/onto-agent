@@ -146,7 +146,7 @@ def get_scraper_configs():
 def create_scraper_config(config_data: ScraperConfigCreate= Body(
         ...,
         description="爬虫配置資料",
-        example={
+        examples=[{
             "name": "範例爬蟲任務",
             "target_url": "http://localhost:5173/scraper-config",
             "headers": {"User-Agent": "Mozilla/5.0"},
@@ -163,7 +163,7 @@ def create_scraper_config(config_data: ScraperConfigCreate= Body(
                     "parsing_rules": [],
                 }
             ],
-        },
+        }],
     )):
     """
     创建新的爬虫配置
@@ -472,13 +472,13 @@ def update_scraper_config(
     config_data: ScraperConfigUpdate = Body(
         ...,
         description="要更新的爬虫配置数据",
-        example={
+        examples=[{
             "name": "Updated Campervan Scraper",
             "target_url": "https://updated-url.com/",
             "headers": {"User-Agent": "Mozilla/5.0"},
             "timeout": 20,
             "is_active": True
-        }
+        }]
     )
 ):
     """
