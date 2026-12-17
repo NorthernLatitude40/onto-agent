@@ -38,10 +38,10 @@ def get_background_tasks() -> BackgroundTasks:
 
 class VehicleSpecs(BaseModel):
     """Vehicle specifications structure"""
-    solar: bool = Field(..., example=True)
-    battery: str = Field(..., example="Lithium 200Ah")
-    heater: str = Field(..., example="Diesel")
-    bed: str = Field(..., example="Double")
+    solar: bool = Field(..., examples=[True])
+    battery: str = Field(..., examples=["Lithium 200Ah"])
+    heater: str = Field(..., examples=["Diesel"])
+    bed: str = Field(..., examples=["Double"])
 
 class ScrapedVehicle(BaseModel):
     """Structure for a scraped vehicle"""
@@ -136,11 +136,11 @@ async def execute_scrape(
     config_request: ExecuteScrapeRequest = Body(
         ...,
         description="爬虫任务请求参数",
-        example={
+        examples=[{
             "config_id": 1,
             "pickup_date": "2026-11-10",
             "return_date": "2026-11-15"
-        }
+        }]
     ),
     *,  # Make all following parameters keyword-only
     background_tasks=Depends(get_background_tasks)
@@ -209,11 +209,11 @@ async def preview_step_data(
     step_config: ScrapeConfig = Body(
         ...,
         description="步骤配置",
-        example={
+        examples=[{
             "target_url": "https://api.example.com/data",
             "headers": {"User-Agent": "Mozilla/5.0"},
             "timeout": 10
-        }
+        }]
     )
 ):
     """

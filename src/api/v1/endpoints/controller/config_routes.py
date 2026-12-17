@@ -52,7 +52,7 @@ def get_scraper_configs():
     summary="创建新的爬虫配置",
 )
 def create_scraper_config(
-    config_data: ScraperConfigCreate = Body(..., examples=docs.CREATE_CONFIG_EXAMPLE),
+    config_data: ScraperConfigCreate = Body(..., examples=[docs.CREATE_CONFIG_EXAMPLE]),
 ):
     try:
         # Create the scraper config
@@ -148,7 +148,7 @@ def get_scraper_config(config_id: int):
 )
 def update_scraper_config(
     config_id: int,
-    config_data: ScraperConfigUpdate = Body(..., examples=docs.UPDATE_CONFIG_EXAMPLE),
+    config_data: ScraperConfigUpdate = Body(..., examples=[docs.UPDATE_CONFIG_EXAMPLE]),
 ):
     fields = {
         k: getattr(config_data, k)

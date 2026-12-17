@@ -42,7 +42,7 @@ try:
     SCRAPLING_AVAILABLE = True
 except ImportError:
     SCRAPLING_AVAILABLE = False
-    print("Scrapling framework not available")
+    logging.getLogger(__name__).debug("Scrapling framework not available")
 
 # Import Playwright scraper
 from .playwright_scraper import PlaywrightScraper

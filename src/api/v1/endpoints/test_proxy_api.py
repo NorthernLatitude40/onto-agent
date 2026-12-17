@@ -73,13 +73,13 @@ class TestStepResponse(BaseModel):
 async def test_step_request(proxy_data: TestStepRequest = Body(
     ...,
     description="代理请求配置",
-    example={
+    examples=[{
         "url": "https://api.example.com/products",
         "method": "GET",
         "headers": {"User-Agent": "Mozilla/5.0"},
         "params": {"category": "electronics", "limit": 10},
         "timeout": 30000
-    }
+    }]
 )):
     """
     测试步骤请求代理
