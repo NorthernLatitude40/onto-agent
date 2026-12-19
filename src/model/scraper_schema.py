@@ -194,6 +194,11 @@ class DryRunRequest(BaseModel):
     proxy: Optional[str] = Field(None, max_length=200, description="Proxy URL for the request")
     timeout: Optional[int] = Field(default=10, ge=5, le=60, description="Request timeout in seconds (5-60)")
     limit: Optional[int] = Field(default=5, ge=1, le=20, description="Maximum number of items to preview (1-20)")
+    mode: str = "html"
+    method: Literal["GET", "POST"] = "GET"
+    headers: Optional[Dict[str, str]] = None
+    params: Optional[Dict[str, Any]] = None
+    body: Optional[Any] = None
 
 class DryRunResponse(BaseModel):
     """Response model for dry-run preview results"""

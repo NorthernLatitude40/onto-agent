@@ -5,6 +5,8 @@ import logging
 
 from src.model.scraper_schema import DryRunRequest, DryRunResponse
 from src.service.playwright_scraper import PlaywrightScraper
+from src.service.dry_run_api import dry_run_api_step
+from src.common.url_guard import validate_public_url
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -140,6 +142,15 @@ async def dry_run_scrape(
     Returns:
         DryRunResponse with success status, matched count, preview items, and error message
     """
+
+    if request.mode == "api":
+        return await dry_run_api_step(request)
+
+    try:
+        validate_public_url(request.target_url)
+    except ValueError as e:
+        return DryRunResponse(success=False, total_matched=0, preview_items=[], error=str(e))
+
     try:
         result = await _dry_run_single_step(
             target_url=request.target_url,
