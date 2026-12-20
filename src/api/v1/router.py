@@ -17,7 +17,7 @@ from src.api.v1.endpoints.scraper_config_api import router as scraper_config_rou
 from src.modules.scraper.router import router as game_router
 from src.api.v1.endpoints.test_proxy_api import router as test_proxy_router
 from src.api.v1.endpoints.scraper_execution_api import router as scraper_execution_router
-from src.api.v1.endpoints.test_step_request import router as test_step_router
+# from src.api.v1.endpoints.test_step_request import router as test_step_router
 from src.api.v1.endpoints.database_introspection import router as database_introspection_router
 from src.api.v1.endpoints.controller.inventory import router as inventory_router
 
@@ -113,11 +113,11 @@ api_v1_router.include_router(
     tags=["测试代理服务"]
 )
 
-api_v1_router.include_router(
-    test_step_router,
-    prefix="",
-    tags=["测试步骤请求"]
-)
+# api_v1_router.include_router(
+#     test_step_router,
+#     prefix="",
+#     tags=["测试步骤请求"]
+# )
 
 api_v1_router.include_router(
     database_introspection_router,

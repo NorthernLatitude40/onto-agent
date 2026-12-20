@@ -8,8 +8,50 @@ from pydantic import BaseModel, Field
 import httpx
 import json
 from typing import Optional, Dict, Any
+from datetime import datetime, timedelta
+import re
 
 router = APIRouter()
+
+# ==================== Helper Functions ====================
+
+def _interpolate(value):
+    """
+    Recursively interpolate {{...}} placeholders in strings and dicts.
+    Supports {{today[N]|format}} syntax for date offsets.
+    """
+    if value is None:
+        return value
+    
+    if isinstance(value, str):
+        def replace_match(match):
+            expr = match.group(1)
+            
+            # Handle date interpolation like {{today+1|%Y-%m-%d}}
+            if 'today' in expr.lower():
+                parts = re.split(r'\s*\|\s*', expr, 1)
+                date_part = parts[0]
+                fmt = '%Y-%m-%d'  # default format
+                
+                if len(parts) == 2:
+                    fmt = parts[1].strip()
+                
+                # Parse offset like today+1 or today-2
+                date_match = re.match(r'today([+-]\d+)', date_part, re.IGNORECASE)
+                if date_match:
+                    offset_days = int(date_match.group(1))
+                    target_date = datetime.utcnow() + timedelta(days=offset_days)
+                    return target_date.strftime(fmt)
+            
+            # Fallback to literal value
+            return expr
+        
+        return re.sub(r'\{\{([^}]+)\}\}', replace_match, value)
+    
+    elif isinstance(value, dict):
+        return {k: _interpolate(v) for k, v in value.items()}
+    
+    return value
 
 # ==================== Request/Response Models ====================
 
@@ -105,29 +147,44 @@ async def test_step_request(proxy_data: TestStepRequest = Body(
         # Prepare request parameters
         timeout = proxy_data.timeout / 1000.0  # Convert to seconds
 
+        # Filter HTTP/2 pseudo-headers from headers
+        filtered_headers = {}
+        if proxy_data.headers:
+            for key, value in proxy_data.headers.items():
+                lower_key = key.lower()
+                # Remove HTTP/2 pseudo-headers: :method, :authority, :path, :scheme
+                # and any header starting with ':'
+                if not (lower_key in ["method", "authority", "path", "scheme"] or lower_key.startswith(":")):
+                    filtered_headers[key] = value
+
+        # Recursively interpolate url, headers, and params
+        rendered_url = _interpolate((proxy_data.url or "").strip())
+        rendered_headers = _interpolate(filtered_headers)
+        rendered_params = _interpolate(proxy_data.params) if proxy_data.params else None
+
         # Make the actual HTTP request using httpx (supports async)
         async with httpx.AsyncClient() as client:
             kwargs = {
-                "url": (proxy_data.url or "").strip(),
+                "url": rendered_url,
                 "method": method,
-                "headers": proxy_data.headers or {},
+                "headers": rendered_headers,
                 "timeout": timeout
             }
 
-            if method == "GET" and proxy_data.params:
-                kwargs["params"] = proxy_data.params
+            if method == "GET" and rendered_params:
+                kwargs["params"] = rendered_params
 
             # For non-GET methods, we need to handle the body/data
             if method != "GET":
                 # Try to determine if params should be sent as JSON or form data
-                if proxy_data.params and isinstance(proxy_data.params, dict):
+                if rendered_params and isinstance(rendered_params, dict):
                     try:
                         # Check if it looks like JSON data
-                        json.dumps(proxy_data.params)
-                        kwargs["json"] = proxy_data.params
+                        json.dumps(rendered_params)
+                        kwargs["json"] = rendered_params
                     except (TypeError, ValueError):
                         # Fallback to form data
-                        kwargs["data"] = proxy_data.params
+                        kwargs["data"] = rendered_params
 
             response = await client.request(**kwargs)
 
