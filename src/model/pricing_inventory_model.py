@@ -2,7 +2,7 @@ from sqlalchemy import Column, BigInteger, String, Numeric, DateTime, func, Smal
 from sqlalchemy.orm import relationship
 
 # Import from the same base as VanModel to ensure consistency
-from src.model.van_vehicle_model import Base  # Change this to match VanModel's base
+from .van_vehicle_model import Base  # Change this to match VanModel's base
 
 
 class PricingInventoryModel(Base):

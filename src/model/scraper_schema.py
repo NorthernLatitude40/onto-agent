@@ -114,6 +114,12 @@ class ScraperConfigResponse(BaseModel):
         }
     )
     
+class PipelineStats(BaseModel):
+    """Pipeline statistics for scraping operations"""
+    valid_count: int = Field(default=0, description="Number of valid items after cleaning and validation")
+    rejected_count: int = Field(default=0, description="Number of items rejected during cleaning/validation")
+    duplicate_count: int = Field(default=0, description="Number of duplicates found during deduplication")
+
 class ScraperRunStats(BaseModel):
     status: Literal["idle", "running"] = "idle"
     last_run_at: Optional[datetime] = None
@@ -200,12 +206,19 @@ class DryRunRequest(BaseModel):
     params: Optional[Dict[str, Any]] = None
     body: Optional[Any] = None
 
+class ExecuteScrapeResponse(BaseModel):
+    success: bool = True
+    message: str = ""
+    stats: Dict[str, Any] = Field(default_factory=dict)
+    items_preview: List[Dict[str, Any]] = Field(default_factory=list)
+
 class DryRunResponse(BaseModel):
     """Response model for dry-run preview results"""
     success: bool = Field(..., description="Whether the dry-run was successful")
     total_matched: int = Field(default=0, description="Total number of containers matched by selector")
     preview_items: List[Dict[str, Any]] = Field(default_factory=list, description="Preview of parsed items (up to limit)")
     error: Optional[str] = Field(None, description="Error message if dry-run failed")
+    pipeline_stats: Optional[PipelineStats] = Field(None, description="Pipeline statistics for full pipeline dry-runs")
     
     @model_validator(mode='before')
     @classmethod
