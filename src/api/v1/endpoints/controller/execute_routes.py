@@ -1,7 +1,10 @@
 """Endpoint that triggers a scrape run in the background."""
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException
 
-from src.model.scraper_schema import ExecuteScrapeRequest
+from src.model.scraper_schema import (
+    ExecuteScrapeRequest,
+    ExecuteScrapeResponse,
+)
 from src.service.scraper_service import ScraperService
 from src.api.v1.endpoints.dao import config_repo
 
@@ -90,6 +93,40 @@ async def execute_scrape(
             "success": True,
              "run_id": run_id,
             "message": f"ID 为 {config_request.config_id} 的爬蟲任務已在背景啟動，請稍後查看資料庫與日誌。",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/scrape/execute/dry-run",
+    response_model=ExecuteScrapeResponse,
+)
+async def execute_scrape_dry_run(
+    config_request: ExecuteScrapeRequest = Body(..., examples=[docs.EXECUTE_EXAMPLE]),
+):
+    """
+    Execute a scrape in dry-run mode (no database writes).
+    Returns statistics about what would be scraped without persisting data.
+    
+    This endpoint validates the scraping pipeline and returns:
+    - valid_count: Number of items that passed validation
+    - rejected_count: Number of items rejected during cleaning/validation
+    - duplicate_count: Number of duplicates found (based on dedup key)
+    """
+    try:
+        result = await scraper_service.execute_scrape(
+            config_id=config_request.config_id,
+            mode=config_request.mode,
+            parsing_rules=_rules_to_dicts(config_request.parsing_rules),
+            dry_run=True,  # Enable dry-run mode
+        )
+        
+        return {
+            "success": True,
+            "message": "Dry-run completed successfully",
+            "stats": result.get("stats", {}),
+            "items_preview": result.get("items_preview", []),
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

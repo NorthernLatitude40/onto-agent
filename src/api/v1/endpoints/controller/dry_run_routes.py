@@ -7,6 +7,7 @@ from src.model.scraper_schema import DryRunRequest, DryRunResponse
 from src.service.playwright_scraper import PlaywrightScraper
 from src.service.dry_run_api import dry_run_api_step
 from src.common.url_guard import validate_public_url
+from src.service.scraper_service import ScraperService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -162,4 +163,73 @@ async def dry_run_scrape(
         return result
     except Exception as e:
         logger.error(f"Dry-run endpoint error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/scrape/dry-run/pipeline",
+    response_model=DryRunResponse,
+    summary="完整流程試抓預覽（Dry-Run）",
+    description="測試完整爬蟲流程，包括解析、清理、驗證和去重，但不寫入資料庫。返回流程統計資訊。",
+)
+async def dry_run_pipeline(
+    request: DryRunRequest = Body(..., examples=list({
+        "normal": {
+            "target_url": "https://example.com/products",
+            "container_selector": ".product-item",
+            "field_mappings": [
+                {"source_key": ".product-name", "target_field": "name", "type": "css_selector"},
+                {"source_key": ".product-price", "target_field": "price", "type": "css_selector"}
+            ],
+            "timeout": 10,
+            "limit": 5
+        }
+    }.values()))
+) -> DryRunResponse:
+    """
+    Execute a dry-run preview for the complete scraping pipeline.
+    
+    This endpoint tests the full scraping workflow including parsing, cleaning,
+    validation, and deduplication without writing to the database. Returns
+    pipeline statistics including valid_count, rejected_count, and duplicate_count.
+    
+    Args:
+        request: DryRunRequest containing target URL, selector, and field mappings
+        
+    Returns:
+        DryRunResponse with success status, matched count, preview items, error message,
+        and pipeline statistics
+    """
+    if request.mode == "api":
+        return await dry_run_api_step(request)
+    
+    try:
+        validate_public_url(request.target_url)
+    except ValueError as e:
+        return DryRunResponse(success=False, total_matched=0, preview_items=[], error=str(e))
+    
+    try:
+        scraper_service = ScraperService()
+        result = await scraper_service.execute_scrape(
+            config_id=None,
+            run_id=None,
+            is_dry_run=True,
+            dry_run_config={
+                "target_url": request.target_url,
+                "container_selector": request.container_selector,
+                "field_mappings": request.field_mappings,
+                "timeout": request.timeout,
+                "limit": request.limit
+            }
+        )
+        
+        return DryRunResponse(
+            success=True,
+            total_matched=result.get("pipeline_stats", {}).get("valid_count", 0),
+            preview_items=result.get("preview_items", []),
+            error=None,
+            pipeline_stats=result.get("pipeline_stats", {})
+        )
+    except Exception as e:
+        logger.error(f"Pipeline dry-run endpoint error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

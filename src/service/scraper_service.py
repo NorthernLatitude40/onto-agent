@@ -35,6 +35,12 @@ from src.service.parsing_utils import (
     parse_json_items,
 )
 
+# Import cleaning and validation utilities
+from src.scraper.cleaning_validation import clean_and_validate_items
+
+# Import deduplication engine
+from src.scraper.dedup import DedupEngine, create_run_scoped_dedup
+
 # Import Scrapling framework
 # Import Scrapling framework (optional)
 try:
@@ -74,7 +80,8 @@ class ScraperService:
         config_id: int,
         run_id: Optional[int] = None,
         mode: Optional[str] = None,
-        parsing_rules: Optional[List[Dict[str, Any]]] = None
+        parsing_rules: Optional[List[Dict[str, Any]]] = None,
+        dry_run: bool = False
     ) -> Optional[Dict[str, Any]]:
         """
         Execute a vehicle scraping task using the specified configuration.
@@ -108,6 +115,13 @@ class ScraperService:
         effective_parsing_rules = parsing_rules if parsing_rules is not None else self._extract_parsing_rules_from_config(config_data)
         
         scraped_vehicles = []
+        
+        # Initialize pipeline statistics
+        pipeline_stats = {
+            "valid_count": 0,
+            "rejected_count": 0,
+            "duplicate_count": 0
+        }
         
         try:
             if scraper_type == "scrapling" and SCRAPLING_AVAILABLE:
@@ -161,27 +175,55 @@ class ScraperService:
                 "success": False,
                 "count": 0,
                 "message": "未能抓取到任何车型数据",
-                "vehicles": []
+                "vehicles": [],
+                "pipeline_stats": pipeline_stats
             }
         
-        print(f"成功抓取到 {len(scraped_vehicles)} 条数据项 (config_id={config_id}, run_id={run_id})，开始写入数据库...")
+        print(f"成功抓取到 {len(scraped_vehicles)} 条数据项 (config_id={config_id}, run_id={run_id})，开始处理...")
         
-        # Split data into multiple chunks if exceeding 400 rows; config_id/run_id are passed explicitly
-        if len(scraped_vehicles) > 400:
-            stats = self._split_and_store_scraped_vehicles(scraped_vehicles, effective_parsing_rules, config_id, run_id)
-        else:
-            stats = self._store_scraped_vehicles(scraped_vehicles, effective_parsing_rules, config_id, run_id)
+        # Initialize pipeline statistics
+        pipeline_stats = {
+            "valid_count": 0,
+            "rejected_count": 0,
+            "duplicate_count": 0
+        }
         
-        print(
-            f"[完成] config_id={config_id}, run_id={run_id}, 解析条数={len(scraped_vehicles)}, "
-            f"scraped_items 写入 {stats.get('scraped_items', 0)} 条, 业务表写入 {stats.get('vehicles', 0)} 条"
+        # Apply cleaning and validation
+        cleaned_vehicles, validation_stats = clean_and_validate_items(scraped_vehicles)
+        pipeline_stats["valid_count"] += len(cleaned_vehicles)
+        pipeline_stats["rejected_count"] += len(scraped_vehicles) - len(cleaned_vehicles)
+        
+        # Apply deduplication
+        dedup_engine = create_run_scoped_dedup()
+        dedup_result = dedup_engine.deduplicate(
+            cleaned_vehicles,
+            dry_run=dry_run
         )
+        pipeline_stats["duplicate_count"] += len(cleaned_vehicles) - len(dedup_result)
+        
+        # Store data (skip persistence in dry-run mode)
+        if not dry_run:
+            print(f"开始写入数据库...")
+            
+            # Split data into multiple chunks if exceeding 400 rows; config_id/run_id are passed explicitly
+            if len(dedup_result) > 400:
+                stats = self._split_and_store_scraped_vehicles(dedup_result, effective_parsing_rules, config_id, run_id)
+            else:
+                stats = self._store_scraped_vehicles(dedup_result, effective_parsing_rules, config_id, run_id)
+            
+            print(
+                f"[完成] config_id={config_id}, run_id={run_id}, 解析条数={len(scraped_vehicles)}, "
+                f"scraped_items 写入 {stats.get('scraped_items', 0)} 条, 业务表写入 {stats.get('vehicles', 0)} 条"
+            )
+        else:
+            print(f"[Dry-run mode] 跳过数据库写入，共处理 {len(dedup_result)} 条唯一记录")
         
         return {
             "success": True,
             "count": len(scraped_vehicles),
             "message": f"成功抓取并存储 {len(scraped_vehicles)} 条数据项",
-            "vehicles": scraped_vehicles
+            "vehicles": scraped_vehicles,
+            "pipeline_stats": pipeline_stats
         }
     
     def _scrape_with_scrapling(self, config_data: Dict[str, Any]) -> List[Dict[str, Any]]:
